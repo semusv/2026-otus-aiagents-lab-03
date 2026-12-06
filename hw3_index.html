@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <link rel="icon" href="data:,">  <!-- иначе браузер просит favicon.ico и получает 404 -->
+  <title>Агент поддержки «Термос»</title>
+  <style>
+    body { margin: 0 auto; max-width: 640px; padding: 16px; font: 16px/1.5 system-ui, sans-serif; }
+    h1 { font-size: 20px; }
+    #dialog { display: flex; flex-direction: column; gap: 8px; }
+    .message { padding: 8px 12px; border-radius: 12px; white-space: pre-wrap; }
+    .user { align-self: flex-end; background: #dcebff; }
+    .agent { align-self: flex-start; background: #f1f1f1; }
+    .error { background: #fdd8d8; }
+    form { display: flex; gap: 8px; margin-top: 12px; }
+    input { flex: 1; padding: 8px; font: inherit; }
+  </style>
+</head>
+<body>
+  <h1>Агент поддержки «Термос»</h1>
+  <p>Отвечает по базе знаний <code>knowledge.md</code>. Ответ появляется по мере генерации.</p>
+  <div id="dialog"></div>
+  <form id="ask">
+    <input name="question" autocomplete="off" placeholder="Задайте вопрос" required>
+    <button>Спросить</button>
+  </form>
+  <script>
+    const dialog = document.getElementById("dialog");
+    const form = document.getElementById("ask");
+    const input = form.querySelector("input");
+    const button = form.querySelector("button");
+    const FRAME_END = "\n\n";  // пустая строка закрывает кадр SSE
+    // История уходит с каждым запросом целиком: сервер диалог не хранит.
+    const history = [];
+
+    function addMessage(role, text) {
+      const node = document.createElement("div");
+      node.className = "message " + role;
+      node.textContent = text;
+      dialog.append(node);
+      return node;
+    }
+
+    // Кадр — строки "event: …" и "data: {…}"; из нескольких data складываем текст.
+    function applyFrame(frame, bubble) {
+      let event = "message";
+      let text = "";
+      for (const line of frame.split("\n")) {
+        if (line.startsWith("event: ")) event = line.slice(7);
+        if (line.startsWith("data: ")) text += JSON.parse(line.slice(6)).text;
+      }
+      if (event === "error") bubble.classList.add("error");
+      bubble.textContent += text;
+    }
+
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const question = input.value.trim();
+      if (!question || button.disabled) return;
+      input.value = "";
+      button.disabled = true;
+      addMessage("user", question);
+      const bubble = addMessage("agent", "");
+      try {
+        const response = await fetch("/api/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ question, history }),
+        });
+        if (!response.ok) throw new Error("сервер ответил " + response.status);
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          // Хвост после последнего разделителя — недошедший кадр, ждём дальше.
+          const frames = buffer.split(FRAME_END);
+          buffer = frames.pop();
+          for (const frame of frames) applyFrame(frame, bubble);
+        }
+        const answer = bubble.textContent;
+        if (answer && !bubble.classList.contains("error")) history.push({ question, answer });
+      } catch (error) {
+        bubble.classList.add("error");
+        bubble.textContent = "Ошибка: " + error.message;
+      }
+      button.disabled = false;
+      input.focus();
+    });
+  </script>
+</body>
+</html>
